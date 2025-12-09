@@ -57,7 +57,7 @@ function Check-Device {
 function Flash-Recovery {
     Clear-Host
     Write-Host "GO GO GO"
-    & $FBIN flash recovery ".img/recovery.img"
+    & $FBIN flash recovery "./img/recovery.img"
     Write-Host "By Sk-J SK-J"
     & $FBIN --disable-verification --disable-verity flash vbmeta "./vbmeta.img"
     Write-Host "Ok"
