@@ -1,0 +1,102 @@
+# REDMI 9A TWRP FLASHER - PowerShell Version
+
+$Host.UI.RawUI.WindowTitle = "REDMI 9A TWRP FLASHER"
+
+# Set console size
+$raw = $Host.UI.RawUI
+$size = $raw.WindowSize
+$size.Width = 62
+$size.Height = 30
+$raw.WindowSize = $size
+
+# ANSI escape
+$esc = [char]27
+
+# Fastboot path
+$FBIN = "bin\fastboot.exe"
+if (-not (Test-Path $FBIN)) {
+    $FBIN = "fastboot.exe"
+}
+
+function Pause-PS {
+    Write-Host
+    Read-Host "Press Enter to continue..."
+}
+
+function Show-Menu {
+    Clear-Host
+    Write-Host
+    Write-Host ("            {0}[96mRRRRRR   EEEEEEEE  DDDDDD   MM   MM  IIIII{0}[0m" -f $esc)
+    Write-Host ("            {0}[94mRR   RR  EE        DD   DD  MMM MMM   III {0}[0m" -f $esc)
+    Write-Host ("            {0}[96mRRRRRR   EEEEE     DD   DD  MM M MM   III {0}[0m" -f $esc)
+    Write-Host ("            {0}[94mRR RR    EE        DD   DD  MM   MM   III {0}[0m" -f $esc)
+    Write-Host ("            {0}[96mRR   RR  EEEEEEEE  DDDDDD   MM   MM  IIIII{0}[0m" -f $esc)
+    Write-Host
+    Write-Host
+    Write-Host ("  {0}[93m              TWRP {0}[95mFLASHER{0}[0m {0}[96m(REDMI 9A){0}[0m" -f $esc)
+    Write-Host ("  {0}[92m        TOOLS FREE - DO NOT SELL {0}[0m{0}[94m/ Wai943" -f $esc)
+    Write-Host ("  {0}[93m     DONATE VIA{0}[0m {0}[92mDANA 0915489447{0}[0m {0}[95mOR SUPPORT DEV{0}[0m" -f $esc)
+    Write-Host ("  {0}[93m     YouTube{0}[95m www.youtube.com/@Wai943 {0}[0m" -f $esc)
+    Write-Host
+    Write-Host ("{0}[96m┌────────────────────────────────────────────────────────────┐{0}[0m" -f $esc)
+    Write-Host ("{0}[96m│{0}[0m {0}[96m[1]{0}[0m{0}[92m Check Device (Fastboot){0}[0m                                {0}[96m│{0}[0m" -f $esc)
+    Write-Host ("{0}[96m│{0}[0m {0}[96m[2]{0}[0m{0}[92m Flash Recovery{0}[0m {0}[93m+{0}[0m {0}[92mVbmeta{0}[0m                                {0}[96m│{0}[0m" -f $esc)
+    Write-Host ("{0}[96m│{0}[0m {0}[96m[3]{0}[0m{0}[93m Reboot to Recovery{0}[0m                                     {0}[96m│{0}[0m" -f $esc)
+    Write-Host ("{0}[96m│{0}[0m {0}[96m[4]{0}[0m{0}[93m Reboot to System{0}[0m                                       {0}[96m│{0}[0m" -f $esc)
+    Write-Host ("{0}[96m│{0}[0m {0}[96m[5]{0}[0m{0}[91m Exit{0}[0m                                                   {0}[96m│{0}[0m" -f $esc)
+    Write-Host ("{0}[96m└────────────────────────────────────────────────────────────┘{0}[0m" -f $esc)
+    Write-Host
+}
+
+function Check-Device {
+    Clear-Host
+    & $FBIN devices
+    Pause-PS
+}
+
+function Flash-Recovery {
+    Clear-Host
+    Write-Host "GO GO GO"
+    & $FBIN flash recovery ".img/recovery.img"
+    Write-Host "By Sk-J SK-J"
+    & $FBIN --disable-verification --disable-verity flash vbmeta "./vbmeta.img"
+    Write-Host "Ok"
+    Pause-PS
+}
+
+function Reboot-Recovery {
+    Clear-Host
+    & $FBIN reboot recovery
+    Pause-PS
+}
+
+function Reboot-System {
+    Clear-Host
+    & $FBIN reboot
+}
+
+function Exit-Web {
+    Clear-Host
+    Write-Host ("{0}[92mOpening website...{0}[0m" -f $esc)
+    Start-Process "https://thanawan230653.github.io/huf.html"
+    Write-Host
+    Write-Host ("{0}[93mThank you for using this tool!{0}[0m" -f $esc)
+    exit
+}
+
+while ($true) {
+    Show-Menu
+    $opt = Read-Host -Prompt ("{0}[96mEnter Number {0}[0m{0}[93m[1-5]{0}[0m{0}[96m: {0}[0m" -f $esc)
+
+    switch ($opt) {
+        '1' { Check-Device }
+        '2' { Flash-Recovery }
+        '3' { Reboot-Recovery }
+        '4' { Reboot-System }
+        '5' { Exit-Web }
+        default {
+            Write-Host ("{0}[91mInvalid choice.{0}[0m" -f $esc)
+            Start-Sleep -Seconds 1
+        }
+    }
+}
