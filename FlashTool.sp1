@@ -1,16 +1,40 @@
 #requires -version 5.1
 <#
-FASTBOOT FLASH TOOL (PRO UI / Remote-safe)
-- Works when executed from file OR from IEX (IWR ...).Content
-- Professional dashboard UI (Menu left / Status right)
-- FASTBOOT status Green/Red + Serial on the RIGHT
-- Number menu + sub menu
+FASTBOOT ROM FLASHER (PRO UI / FIXED ALIGN)
+- Remote-safe (works via IEX (IWR ...).Content)
+- Menu left / Status right
+- FASTBOOT green/red + serial shown on the right
+- Fix: ANSI-aware padding (no more skewed boxes)
 #>
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-# -------------------- ANSI / UI --------------------
+# -------------------- Force console size (helps alignment) --------------------
+function Try-SetConsoleSize {
+    param([int]$Cols = 130, [int]$Lines = 40)
+    try {
+        $mode = Join-Path $env:SystemRoot "System32\mode.com"
+        if (Test-Path $mode) { & $mode con cols=$Cols lines=$Lines | Out-Null }
+    } catch { }
+    try {
+        $raw = $Host.UI.RawUI
+        $max = $raw.MaxWindowSize
+
+        $buf = $raw.BufferSize
+        $buf.Width = [Math]::Max($buf.Width, $Cols)
+        $buf.Height = [Math]::Max($buf.Height, 300)
+        $raw.BufferSize = $buf
+
+        $win = $raw.WindowSize
+        $win.Width  = [Math]::Min($Cols, $max.Width)
+        $win.Height = [Math]::Min($Lines, $max.Height)
+        $raw.WindowSize = $win
+    } catch { }
+}
+Try-SetConsoleSize 130 40
+
+# -------------------- Enable ANSI VT --------------------
 function Enable-VT {
     try {
         $StdOut = -11
@@ -34,31 +58,59 @@ public static class VT {
 }
 Enable-VT
 
+# -------------------- ANSI Colors --------------------
 $ESC = [char]27
 function C([string]$s){ return "$ESC[$s" }
 $C_Reset = C "0m"
 $C_Dim   = C "2m"
 $C_Bold  = C "1m"
-
 $C_Red   = C "31m"
 $C_Grn   = C "32m"
 $C_Yel   = C "33m"
 $C_Blu   = C "34m"
-$C_Mag   = C "35m"
 $C_Cyn   = C "36m"
 $C_Wht   = C "37m"
 
-function PadR([string]$t, [int]$w) {
-    if ($null -eq $t) { $t = "" }
-    if ($t.Length -ge $w) { return $t.Substring(0, $w) }
-    return $t + (" " * ($w - $t.Length))
+# -------------------- ANSI-aware padding (FIX ALIGN) --------------------
+function Strip-ANSI([string]$s) {
+    if ($null -eq $s) { return "" }
+    return [regex]::Replace($s, "(`e\[[0-9;]*m)", "")
 }
-function MidLine([string]$l, [int]$w){
-    # returns "║ {content padded} ║"
-    return "║ " + (PadR $l ($w-4)) + " ║"
+function VisLen([string]$s) {
+    return (Strip-ANSI $s).Length
+}
+function PadRightVis([string]$s, [int]$width) {
+    if ($null -eq $s) { $s = "" }
+    $plain = Strip-ANSI $s
+
+    if ($plain.Length -gt $width) {
+        # truncate PLAIN (safe alignment). Colors removed only when too long.
+        if ($width -le 0) { return "" }
+        if ($width -ge 1) { return $plain.Substring(0, $width) }
+    }
+
+    $pad = $width - $plain.Length
+    if ($pad -lt 0) { $pad = 0 }
+    return $s + (" " * $pad)
 }
 
-# -------------------- WORKDIR / ROOT (Remote-safe) --------------------
+function BoxTop([int]$w){  return "╔" + ("═" * ($w-2)) + "╗" }
+function BoxMid([int]$w){  return "╠" + ("═" * ($w-2)) + "╣" }
+function BoxBot([int]$w){  return "╚" + ("═" * ($w-2)) + "╝" }
+function BoxRow([string]$content, [int]$w){
+    return "║ " + (PadRightVis $content ($w-4)) + " ║"
+}
+
+function Get-Layout {
+    $w = [Console]::WindowWidth
+    if ($w -lt 110) { $w = 110 }
+    $gap = 2
+    $leftW  = [math]::Floor(($w - $gap) * 0.58)
+    $rightW = $w - $gap - $leftW
+    return [pscustomobject]@{ W=$w; Gap=$gap; LeftW=$leftW; RightW=$rightW }
+}
+
+# -------------------- WorkDir (Remote-safe) --------------------
 function Get-WorkDir {
     if ($PSScriptRoot -and (Test-Path $PSScriptRoot)) { return $PSScriptRoot }
     if ($MyInvocation -and $MyInvocation.MyCommand -and $MyInvocation.MyCommand.Path) {
@@ -72,7 +124,7 @@ $WorkDir   = Get-WorkDir
 $ImagesDir = Join-Path $WorkDir "images"
 $LogPath   = Join-Path $WorkDir "flash_log.txt"
 
-# -------------------- FASTBOOT PATH --------------------
+# -------------------- Fastboot --------------------
 function Resolve-Fastboot {
     $local = Join-Path $WorkDir "fastboot.exe"
     if (Test-Path $local) { return $local }
@@ -82,12 +134,12 @@ function Resolve-Fastboot {
 }
 $FastbootPath = Resolve-Fastboot
 
-# -------------------- LOG --------------------
 function Write-Log {
     param([string]$Text)
     $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     try { Add-Content -Path $LogPath -Value "[$ts] $Text" -ErrorAction SilentlyContinue } catch { }
 }
+
 function Ensure-ImagesDir {
     if (-not (Test-Path $ImagesDir)) {
         New-Item -ItemType Directory -Path $ImagesDir | Out-Null
@@ -117,7 +169,6 @@ function Invoke-FB {
     }
     return $out
 }
-
 function Get-FastbootSerial {
     Require-FastbootExe
     $lines = & $FastbootPath devices 2>$null
@@ -138,7 +189,7 @@ function Require-FastbootConnected {
     return $true
 }
 
-# -------------------- FASTBOOT INFO CACHE (avoid spam) --------------------
+# -------------------- Fastboot info (status panel) --------------------
 $global:FBInfo = [ordered]@{
     LastTick = 0
     CurrentSlot = "-"
@@ -148,7 +199,6 @@ $global:FBInfo = [ordered]@{
 function Get-FBVar([string]$varName) {
     try {
         $out = & $FastbootPath "getvar" $varName 2>&1
-        # fastboot usually prints: "<var>: <value>" or "<var>:<value>"
         $txt = ($out -join "`n")
         if ($txt -match "$varName\s*:\s*(.+)") { return ($Matches[1].Trim()) }
         return "-"
@@ -160,7 +210,7 @@ function Refresh-FBInfo {
     if (-not $sn) { return }
 
     $now = [Environment]::TickCount
-    if (($now - $global:FBInfo.LastTick) -lt 2000) { return } # refresh every 2s max
+    if (($now - $global:FBInfo.LastTick) -lt 1500) { return }
     $global:FBInfo.LastTick = $now
 
     $global:FBInfo.CurrentSlot = Get-FBVar "current-slot"
@@ -168,91 +218,63 @@ function Refresh-FBInfo {
     $global:FBInfo.Product     = Get-FBVar "product"
 }
 
-# -------------------- PRO UI DASHBOARD --------------------
-function Draw-Dashboard {
-    param([string]$Title = "FASTBOOT ROM FLASHER", [string]$Subtitle = "Menu-driven Fastboot Tool")
+# -------------------- Render Dashboard --------------------
+function Render-Dashboard {
+    param(
+        [string]$Subtitle = "Menu-driven Fastboot Tool",
+        [string[]]$MenuLines
+    )
 
-    $w = [Console]::WindowWidth
-    if ($w -lt 110) { $w = 110 }
-
-    $colGap = 2
-    $leftW  = [math]::Floor(($w - $colGap) * 0.58)
-    $rightW = $w - $colGap - $leftW
-
+    $layout = Get-Layout
     $sn = $null
     try { $sn = Get-FastbootSerial } catch { $sn = $null }
     if ($sn) { Refresh-FBInfo }
 
     $status = if ($sn) { "CONNECTED" } else { "NOT FOUND" }
     $statusColor = if ($sn) { "$C_Grn$C_Bold" } else { "$C_Red$C_Bold" }
-    $serialText = if ($sn) { $sn } else { "-" }
+    $serialText  = if ($sn) { $sn } else { "-" }
 
     $nowStr = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
 
+    $statusLines = @(
+        "FASTBOOT : $statusColor$status$C_Reset",
+        "SERIAL   : $C_Yel$C_Bold$serialText$C_Reset",
+        "PRODUCT  : $C_Wht$($global:FBInfo.Product)$C_Reset",
+        "SLOT     : $C_Wht$($global:FBInfo.CurrentSlot)$C_Reset",
+        "UNLOCKED : $C_Wht$($global:FBInfo.Unlocked)$C_Reset",
+        "",
+        "WORKDIR  : $C_Dim$WorkDir$C_Reset",
+        "IMAGES   : $C_Dim$ImagesDir$C_Reset",
+        "FASTBOOT : $C_Dim$FastbootPath$C_Reset",
+        "TIME     : $C_Dim$nowStr$C_Reset"
+    )
+
     Clear-Host
 
-    # Banner
-    Write-Host "$C_Cyn$C_Bold" -NoNewline
-    Write-Host ("╔" + ("═" * ($w-2)) + "╗")
-    $bannerLine1 = "  $Title"
-    $bannerLine2 = "  $Subtitle"
-    Write-Host ("║" + (PadR $bannerLine1 ($w-2)) + "║")
-    Write-Host ("║" + (PadR $bannerLine2 ($w-2)) + "║")
-    Write-Host ("╚" + ("═" * ($w-2)) + "╝") -NoNewline
-    Write-Host "$C_Reset"
-
+    # Banner (full line writes only)
+    Write-Host (BoxTop $layout.W) -ForegroundColor DarkGray
+    Write-Host (BoxRow "$C_Cyn$C_BoldFASTBOOT ROM FLASHER$C_Reset" $layout.W)
+    Write-Host (BoxRow "$C_Dim$Subtitle$C_Reset" $layout.W)
+    Write-Host (BoxBot $layout.W) -ForegroundColor DarkGray
     Write-Host ""
 
-    # Two columns header
-    $LTop = "╔" + ("═" * ($leftW-2)) + "╗"
-    $RTop = "╔" + ("═" * ($rightW-2)) + "╗"
-    Write-Host ($LTop + (" " * $colGap) + $RTop)
+    # Two panels
+    $gap = " " * $layout.Gap
+    Write-Host ((BoxTop $layout.LeftW) + $gap + (BoxTop $layout.RightW))
+    Write-Host ((BoxRow "$C_Bold$C_WhtMENU$C_Reset" $layout.LeftW) + $gap + (BoxRow "$C_Bold$C_WhtSTATUS$C_Reset" $layout.RightW))
+    Write-Host ((BoxMid $layout.LeftW) + $gap + (BoxMid $layout.RightW))
 
-    Write-Host (MidLine "$C_Bold$C_WhtMENU$C_Reset" $leftW) -NoNewline
-    Write-Host (" " * $colGap) -NoNewline
-    Write-Host (MidLine "$C_Bold$C_WhtSTATUS$C_Reset" $rightW)
-
-    Write-Host ("╠" + ("═" * ($leftW-2)) + "╣") -NoNewline
-    Write-Host (" " * $colGap) -NoNewline
-    Write-Host ("╠" + ("═" * ($rightW-2)) + "╣")
-
-    # Right panel content lines
-    $rLines = @()
-    $rLines += "FASTBOOT : $statusColor$status$C_Reset"
-    $rLines += "SERIAL   : $C_Yel$C_Bold$serialText$C_Reset"
-    $rLines += "PRODUCT  : $C_Wht$($global:FBInfo.Product)$C_Reset"
-    $rLines += "SLOT     : $C_Wht$($global:FBInfo.CurrentSlot)$C_Reset"
-    $rLines += "UNLOCKED : $C_Wht$($global:FBInfo.Unlocked)$C_Reset"
-    $rLines += ""
-    $rLines += "WORKDIR  : $C_Dim$WorkDir$C_Reset"
-    $rLines += "IMAGES   : $C_Dim$ImagesDir$C_Reset"
-    $rLines += "FASTBOOT : $C_Dim$FastbootPath$C_Reset"
-    $rLines += "TIME     : $C_Dim$nowStr$C_Reset"
-
-    # we return dimensions + right lines for menu printer
-    return [pscustomobject]@{
-        W = $w; LeftW = $leftW; RightW = $rightW; Gap = $colGap; RightLines = $rLines
+    $max = [Math]::Max($MenuLines.Count, $statusLines.Count)
+    for ($i=0; $i -lt $max; $i++) {
+        $l = if ($i -lt $MenuLines.Count) { $MenuLines[$i] } else { "" }
+        $r = if ($i -lt $statusLines.Count) { $statusLines[$i] } else { "" }
+        Write-Host ((BoxRow $l $layout.LeftW) + $gap + (BoxRow $r $layout.RightW))
     }
+
+    Write-Host ((BoxBot $layout.LeftW) + $gap + (BoxBot $layout.RightW))
+    Write-Host ""
 }
 
-function Print-TwoCol {
-    param(
-        [int]$LeftW, [int]$RightW, [int]$Gap,
-        [string]$Left, [string]$Right
-    )
-    Write-Host (MidLine $Left $LeftW) -NoNewline
-    Write-Host (" " * $Gap) -NoNewline
-    Write-Host (MidLine $Right $RightW)
-}
-
-function Close-TwoColBox {
-    param([int]$LeftW, [int]$RightW, [int]$Gap)
-    Write-Host ("╚" + ("═" * ($LeftW-2)) + "╝") -NoNewline
-    Write-Host (" " * $Gap) -NoNewline
-    Write-Host ("╚" + ("═" * ($RightW-2)) + "╝")
-}
-
-# -------------------- FLASH HELPERS --------------------
 function Flash-Partition {
     param(
         [Parameter(Mandatory=$true)][string]$Partition,
@@ -274,40 +296,33 @@ function Flash-Partition {
     Write-Host ""
     Write-Host "$C_Cyn$C_Bold>>> fastboot flash $Partition $ImageName$C_Reset"
     Invoke-FB -Args @("flash", $Partition, $imgPath) | Out-Null
+    Read-Host "Press Enter" | Out-Null
 }
 
-# -------------------- ACTIONS --------------------
+# -------------------- Actions --------------------
 function Action-CheckDevice {
-    $d = Draw-Dashboard
-    Print-TwoCol $d.LeftW $d.RightW $d.Gap "$C_Cyn[1] Check device$C_Reset" "$C_Dim(Showing fastboot devices output)$C_Reset"
-    Close-TwoColBox $d.LeftW $d.RightW $d.Gap
-    Write-Host ""
+    Render-Dashboard -Subtitle "Check device" -MenuLines @("$C_Cyn[1]$C_Reset fastboot devices", "", "$C_DimPress Enter after viewing output.$C_Reset")
     Write-Host "$C_Cyn$C_Boldfastboot devices$C_Reset"
     Invoke-FB -Args @("devices") | Out-Null
-    Read-Host "Press Enter to continue" | Out-Null
+    Read-Host "Press Enter" | Out-Null
 }
-
 function Action-GetVarAll {
-    $d = Draw-Dashboard
-    Print-TwoCol $d.LeftW $d.RightW $d.Gap "$C_Cyn[2] fastboot getvar all$C_Reset" "$C_Dim(Showing device vars)$C_Reset"
-    Close-TwoColBox $d.LeftW $d.RightW $d.Gap
-    Write-Host ""
+    Render-Dashboard -Subtitle "Get device vars" -MenuLines @("$C_Cyn[2]$C_Reset fastboot getvar all", "", "$C_DimPress Enter after viewing output.$C_Reset")
     if (-not (Require-FastbootConnected)) { return }
     Write-Host "$C_Cyn$C_Boldfastboot getvar all$C_Reset"
     Invoke-FB -Args @("getvar","all") | Out-Null
-    Read-Host "Press Enter to continue" | Out-Null
+    Read-Host "Press Enter" | Out-Null
 }
-
 function Action-UnlockBootloader {
-    $d = Draw-Dashboard
-    Print-TwoCol $d.LeftW $d.RightW $d.Gap "$C_Yel[3] Unlock bootloader$C_Reset" "$C_Red$C_Bold(Warning: may wipe data)$C_Reset"
-    Close-TwoColBox $d.LeftW $d.RightW $d.Gap
-    Write-Host ""
+    Render-Dashboard -Subtitle "Unlock bootloader (DANGER)" -MenuLines @(
+        "$C_Yel[3]$C_Reset Unlock bootloader",
+        "$C_Red$C_BoldWARNING: may wipe data$C_Reset",
+        "",
+        "$C_DimType UNLOCK to continue.$C_Reset"
+    )
     if (-not (Require-FastbootConnected)) { return }
-
-    Write-Host "$C_Yel$C_Bold[!] WARNING:$C_Reset Unlock may WIPE data."
     $ans = Read-Host "Type UNLOCK to continue"
-    if ($ans -ne "UNLOCK") { Write-Host "$C_DimCanceled.$C_Reset"; Read-Host "Press Enter" | Out-Null; return }
+    if ($ans -ne "UNLOCK") { return }
 
     Write-Host ""
     Write-Host "$C_Cyn$C_Bold>>> fastboot flashing unlock$C_Reset"
@@ -318,24 +333,22 @@ function Action-UnlockBootloader {
         Write-Host "$C_Cyn$C_Bold>>> fallback: fastboot oem unlock$C_Reset"
         Invoke-FB -Args @("oem","unlock") | Out-Null
     }
-
     Write-Host ""
-    Write-Host "$C_YelIf device asks confirmation, confirm on device screen.$C_Reset"
+    Write-Host "$C_YelConfirm on device screen if asked.$C_Reset"
     Read-Host "Press Enter" | Out-Null
 }
-
 function Action-FlashAll {
-    $d = Draw-Dashboard
-    Print-TwoCol $d.LeftW $d.RightW $d.Gap "$C_Cyn[4] Flash ROM ALL$C_Reset" "$C_Dim(Flashes only existing images)$C_Reset"
-    Close-TwoColBox $d.LeftW $d.RightW $d.Gap
-    Write-Host ""
+    Render-Dashboard -Subtitle "Flash ROM ALL" -MenuLines @(
+        "$C_Cyn[4]$C_Reset Flash ROM ALL (auto)",
+        "$C_DimWill flash only images that exist in images\$C_Reset",
+        "",
+        "$C_DimExpected: boot.img / super.img / vbmeta.img / dtbo.img / recovery.img$C_Reset"
+    )
     if (-not (Require-FastbootConnected)) { return }
     Ensure-ImagesDir
 
-    Write-Host "$C_Dim[i] Put images in: $ImagesDir$C_Reset"
-    Write-Host "$C_Dim    Expected: boot.img, super.img, vbmeta.img, dtbo.img, recovery.img$C_Reset"
     $go = Read-Host "Type FLASHALL to proceed"
-    if ($go -ne "FLASHALL") { Write-Host "$C_DimCanceled.$C_Reset"; Read-Host "Press Enter" | Out-Null; return }
+    if ($go -ne "FLASHALL") { return }
 
     $list = @(
         @{p="boot";     f="boot.img"}
@@ -354,42 +367,28 @@ function Action-FlashAll {
         } else {
             Write-Host ""
             Write-Host "$C_Dim[-] Skip missing: $($x.f)$C_Reset"
-            Write-Log "Skip missing: $path"
         }
     }
-
     Write-Host ""
     Write-Host "$C_Grn$C_BoldDone.$C_Reset"
     Read-Host "Press Enter" | Out-Null
 }
-
 function Action-RebootRecovery {
-    $d = Draw-Dashboard
-    Print-TwoCol $d.LeftW $d.RightW $d.Gap "$C_Cyn[6] Reboot recovery$C_Reset" "$C_Dim(fastboot reboot recovery)$C_Reset"
-    Close-TwoColBox $d.LeftW $d.RightW $d.Gap
-    Write-Host ""
+    Render-Dashboard -Subtitle "Reboot to recovery" -MenuLines @("$C_Cyn[6]$C_Reset fastboot reboot recovery")
     if (-not (Require-FastbootConnected)) { return }
-    Write-Host "$C_Cyn$C_Boldfastboot reboot recovery$C_Reset"
     Invoke-FB -Args @("reboot","recovery") | Out-Null
     Read-Host "Press Enter" | Out-Null
 }
-
 function Action-RebootSystem {
-    $d = Draw-Dashboard
-    Print-TwoCol $d.LeftW $d.RightW $d.Gap "$C_Cyn[7] Reboot system$C_Reset" "$C_Dim(fastboot reboot)$C_Reset"
-    Close-TwoColBox $d.LeftW $d.RightW $d.Gap
-    Write-Host ""
+    Render-Dashboard -Subtitle "Reboot system" -MenuLines @("$C_Cyn[7]$C_Reset fastboot reboot")
     if (-not (Require-FastbootConnected)) { return }
-    Write-Host "$C_Cyn$C_Boldfastboot reboot$C_Reset"
     Invoke-FB -Args @("reboot") | Out-Null
     Read-Host "Press Enter" | Out-Null
 }
 
 function Action-FlashMenu {
     while ($true) {
-        $d = Draw-Dashboard -Title "FASTBOOT ROM FLASHER" -Subtitle "Flash Partition Menu"
-        # Build left menu lines + right status lines
-        $menuLines = @(
+        Render-Dashboard -Subtitle "Flash Partition Menu" -MenuLines @(
             "$C_Wht$C_Bold[5.1]$C_Reset Flash boot     $C_Dim(images\boot.img)$C_Reset",
             "$C_Wht$C_Bold[5.2]$C_Reset Flash super    $C_Dim(images\super.img)$C_Reset",
             "$C_Wht$C_Bold[5.3]$C_Reset Flash vbmeta   $C_Dim(images\vbmeta.img)$C_Reset",
@@ -398,22 +397,12 @@ function Action-FlashMenu {
             "",
             "$C_Dim[0] Back$C_Reset"
         )
-
-        $maxLines = [math]::Max($menuLines.Count, $d.RightLines.Count)
-        for ($i=0; $i -lt $maxLines; $i++) {
-            $l = if ($i -lt $menuLines.Count) { $menuLines[$i] } else { "" }
-            $r = if ($i -lt $d.RightLines.Count) { $d.RightLines[$i] } else { "" }
-            Print-TwoCol $d.LeftW $d.RightW $d.Gap $l $r
-        }
-        Close-TwoColBox $d.LeftW $d.RightW $d.Gap
-
-        Write-Host ""
         $c = Read-Host "Select"
         switch ($c) {
-            "5.1" { Flash-Partition -Partition "boot"     -ImageName "boot.img"     }
-            "5.2" { Flash-Partition -Partition "super"    -ImageName "super.img"    }
-            "5.3" { Flash-Partition -Partition "vbmeta"   -ImageName "vbmeta.img"   }
-            "5.4" { Flash-Partition -Partition "dtbo"     -ImageName "dtbo.img"     }
+            "5.1" { Flash-Partition -Partition "boot"     -ImageName "boot.img" }
+            "5.2" { Flash-Partition -Partition "super"    -ImageName "super.img" }
+            "5.3" { Flash-Partition -Partition "vbmeta"   -ImageName "vbmeta.img" }
+            "5.4" { Flash-Partition -Partition "dtbo"     -ImageName "dtbo.img" }
             "5.5" { Flash-Partition -Partition "recovery" -ImageName "recovery.img" }
             "0"   { return }
             default { Write-Host "$C_RedInvalid choice.$C_Reset"; Start-Sleep -Milliseconds 600 }
@@ -427,9 +416,7 @@ Write-Log "===== Tool Started ====="
 Require-FastbootExe
 
 while ($true) {
-    $d = Draw-Dashboard
-
-    $menuLines = @(
+    Render-Dashboard -MenuLines @(
         "$C_Wht$C_Bold[1]$C_Reset Check device         $C_Dim(fastboot devices)$C_Reset",
         "$C_Wht$C_Bold[2]$C_Reset fastboot getvar all  $C_Dim(device vars)$C_Reset",
         "$C_Yel$C_Bold[3]$C_Reset Unlock bootloader    $C_Dim(confirm on device)$C_Reset",
@@ -441,15 +428,6 @@ while ($true) {
         "$C_Dim[0] Exit$C_Reset"
     )
 
-    $maxLines = [math]::Max($menuLines.Count, $d.RightLines.Count)
-    for ($i=0; $i -lt $maxLines; $i++) {
-        $l = if ($i -lt $menuLines.Count) { $menuLines[$i] } else { "" }
-        $r = if ($i -lt $d.RightLines.Count) { $d.RightLines[$i] } else { "" }
-        Print-TwoCol $d.LeftW $d.RightW $d.Gap $l $r
-    }
-    Close-TwoColBox $d.LeftW $d.RightW $d.Gap
-
-    Write-Host ""
     $choice = Read-Host "Select"
     switch ($choice) {
         "1" { Action-CheckDevice }
