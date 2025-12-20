@@ -1,9 +1,319 @@
-FlashTool\
-  FlashTool.ps1
-  fastboot.exe
-  images\
-    boot.img
-    super.img
-    vbmeta.img
-    dtbo.img
-    recovery.img
+#requires -version 5.1
+<#
+Fastboot Flash Tool (Menu)
+- Green when fastboot connected
+- Red when not found
+- Show serial on the right side
+- Simple menu + sub menu
+#>
+
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+# ====== CONFIG ======
+$ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$FastbootPath = Join-Path $ScriptRoot "fastboot.exe"
+$ImagesDir    = Join-Path $ScriptRoot "images"
+$LogPath      = Join-Path $ScriptRoot "flash_log.txt"
+
+# ====== HELPERS ======
+function Write-Log {
+    param([string]$Text)
+    $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    Add-Content -Path $LogPath -Value "[$ts] $Text"
+}
+
+function Test-FastbootExe {
+    if (-not (Test-Path $FastbootPath)) {
+        Write-Host "`n[!] fastboot.exe not found in: $ScriptRoot" -ForegroundColor Red
+        Write-Host "    -> Put fastboot.exe here, then run again." -ForegroundColor Yellow
+        Write-Host ""
+        Read-Host "Press Enter to exit"
+        exit 1
+    }
+}
+
+function Invoke-FB {
+    param(
+        [Parameter(Mandatory=$true)][string[]]$Args,
+        [switch]$NoNewLine
+    )
+    Test-FastbootExe
+    $cmd = "`"$FastbootPath`" " + ($Args -join " ")
+    Write-Log "RUN: $cmd"
+    try {
+        $out = & $FastbootPath @Args 2>&1
+        if ($out) {
+            $out | ForEach-Object { Write-Log $_ }
+            if ($NoNewLine) { Write-Host -NoNewline $out }
+            else { $out | ForEach-Object { Write-Host $_ } }
+        }
+        return $out
+    } catch {
+        Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+        Write-Log "ERROR: $($_.Exception.Message)"
+        return $null
+    }
+}
+
+function Get-FastbootSerial {
+    Test-FastbootExe
+    try {
+        $lines = & $FastbootPath devices 2>$null
+        # expected: SERIAL  fastboot
+        foreach ($l in $lines) {
+            if ($l -match "^\s*([A-Za-z0-9\-_:.]+)\s+fastboot\s*$") {
+                return $Matches[1]
+            }
+        }
+        return $null
+    } catch {
+        return $null
+    }
+}
+
+function Draw-TopBar {
+    param([string]$Title = "FASTBOOT FLASH TOOL")
+
+    $width = [Console]::WindowWidth
+    if ($width -lt 80) { $width = 80 }
+
+    $serial = Get-FastbootSerial
+    $statusText = if ($serial) { "FASTBOOT: CONNECTED" } else { "FASTBOOT: NOT FOUND" }
+    $statusColor = if ($serial) { "Green" } else { "Red" }
+
+    $right = if ($serial) { "SERIAL: $serial" } else { "SERIAL: -" }
+
+    $left = "  $Title  |  $statusText"
+    $spaceCount = $width - ($left.Length + $right.Length) - 2
+    if ($spaceCount -lt 1) { $spaceCount = 1 }
+    $line = $left + (" " * $spaceCount) + $right + "  "
+
+    Clear-Host
+    Write-Host ("=" * $width) -ForegroundColor DarkGray
+
+    # Print left part (with status colored)
+    # We reprint as segments to color only status
+    $prefix = "  $Title  |  "
+    Write-Host -NoNewline $prefix -ForegroundColor Cyan
+
+    Write-Host -NoNewline $statusText -ForegroundColor $statusColor
+    # remaining spaces + right
+    $remainLeft = $left.Replace($prefix,"").Replace($statusText,"")
+    if ($remainLeft.Length -gt 0) {
+        Write-Host -NoNewline $remainLeft -ForegroundColor Cyan
+    }
+    Write-Host -NoNewline (" " * $spaceCount) -ForegroundColor Cyan
+    Write-Host $right -ForegroundColor Yellow
+
+    Write-Host ("=" * $width) -ForegroundColor DarkGray
+    Write-Host "Folder: $ScriptRoot" -ForegroundColor DarkGray
+    Write-Host "Images: $ImagesDir" -ForegroundColor DarkGray
+    Write-Host "Log   : $LogPath" -ForegroundColor DarkGray
+    Write-Host ""
+}
+
+function Pause-Enter {
+    Write-Host ""
+    Read-Host "Press Enter to continue"
+}
+
+function Require-FastbootConnected {
+    $serial = Get-FastbootSerial
+    if (-not $serial) {
+        Write-Host "`n[!] No device in FASTBOOT mode." -ForegroundColor Red
+        Write-Host "    -> Boot your device to fastboot and plug USB." -ForegroundColor Yellow
+        Pause-Enter
+        return $false
+    }
+    return $true
+}
+
+function Ensure-ImagesDir {
+    if (-not (Test-Path $ImagesDir)) {
+        New-Item -ItemType Directory -Path $ImagesDir | Out-Null
+        Write-Log "Created images dir: $ImagesDir"
+    }
+}
+
+function Flash-Partition {
+    param(
+        [Parameter(Mandatory=$true)][string]$Partition,
+        [Parameter(Mandatory=$true)][string]$ImageFile
+    )
+    Ensure-ImagesDir
+    $path = Join-Path $ImagesDir $ImageFile
+    if (-not (Test-Path $path)) {
+        Write-Host "`n[!] Missing file: $path" -ForegroundColor Red
+        Write-Host "    Put $ImageFile into: $ImagesDir" -ForegroundColor Yellow
+        Write-Log "Missing file for flash: $path"
+        return
+    }
+
+    if (-not (Require-FastbootConnected)) { return }
+
+    Write-Host "`n>>> fastboot flash $Partition $ImageFile" -ForegroundColor Cyan
+    Invoke-FB -Args @("flash", $Partition, $path) | Out-Null
+}
+
+# ====== ACTIONS ======
+function Action-CheckDevice {
+    Draw-TopBar
+    Test-FastbootExe
+    Write-Host "fastboot devices" -ForegroundColor Cyan
+    Invoke-FB -Args @("devices") | Out-Null
+    Pause-Enter
+}
+
+function Action-GetVarAll {
+    Draw-TopBar
+    if (-not (Require-FastbootConnected)) { return }
+    Write-Host "fastboot getvar all" -ForegroundColor Cyan
+    Invoke-FB -Args @("getvar","all") | Out-Null
+    Pause-Enter
+}
+
+function Action-UnlockBootloader {
+    Draw-TopBar
+    if (-not (Require-FastbootConnected)) { return }
+
+    Write-Host "[!] WARNING: Unlock bootloader will WIPE data on many devices." -ForegroundColor Yellow
+    Write-Host "    If you're not sure, STOP now." -ForegroundColor Yellow
+    $ans = Read-Host "Type UNLOCK to continue"
+    if ($ans -ne "UNLOCK") {
+        Write-Host "Canceled." -ForegroundColor DarkGray
+        Pause-Enter
+        return
+    }
+
+    # Common commands:
+    # 1) fastboot flashing unlock
+    # 2) fastboot oem unlock
+    # We'll try flashing unlock first, then fallback.
+    Write-Host "`n>>> fastboot flashing unlock" -ForegroundColor Cyan
+    $out = Invoke-FB -Args @("flashing","unlock")
+    if ($out -and ($out -join "`n") -match "unknown|not supported|invalid") {
+        Write-Host "`n>>> fallback: fastboot oem unlock" -ForegroundColor Cyan
+        Invoke-FB -Args @("oem","unlock") | Out-Null
+    }
+
+    Write-Host "`nIf device shows confirmation screen, confirm on the device." -ForegroundColor Yellow
+    Pause-Enter
+}
+
+function Action-FlashAll {
+    Draw-TopBar
+    if (-not (Require-FastbootConnected)) { return }
+    Ensure-ImagesDir
+
+    Write-Host "[i] This will flash found images from images\ folder." -ForegroundColor DarkGray
+    Write-Host "    Expected filenames (you can adjust):" -ForegroundColor DarkGray
+    Write-Host "    boot.img, super.img, vbmeta.img, dtbo.img, recovery.img" -ForegroundColor DarkGray
+
+    $go = Read-Host "Type FLASHALL to proceed"
+    if ($go -ne "FLASHALL") {
+        Write-Host "Canceled." -ForegroundColor DarkGray
+        Pause-Enter
+        return
+    }
+
+    $map = @(
+        @{p="boot";     f="boot.img"}
+        @{p="dtbo";     f="dtbo.img"}
+        @{p="vbmeta";   f="vbmeta.img"}   # some devices use vbmeta_a/vbmeta_b
+        @{p="recovery"; f="recovery.img"}
+        @{p="super";    f="super.img"}
+    )
+
+    foreach ($m in $map) {
+        $path = Join-Path $ImagesDir $m.f
+        if (Test-Path $path) {
+            Write-Host "`n>>> fastboot flash $($m.p) $($m.f)" -ForegroundColor Cyan
+            Invoke-FB -Args @("flash", $m.p, $path) | Out-Null
+        } else {
+            Write-Host "`n[-] Skip missing: $($m.f)" -ForegroundColor DarkGray
+            Write-Log "Skip missing in flash all: $path"
+        }
+    }
+
+    Write-Host "`nDone Flash All (only flashed files that exist)." -ForegroundColor Green
+    Pause-Enter
+}
+
+function Action-FlashMenu {
+    while ($true) {
+        Draw-TopBar -Title "FLASH PARTITION MENU"
+        Write-Host "5.1  Flash boot     (images\boot.img)" -ForegroundColor White
+        Write-Host "5.2  Flash super    (images\super.img)" -ForegroundColor White
+        Write-Host "5.3  Flash vbmeta   (images\vbmeta.img)" -ForegroundColor White
+        Write-Host "5.4  Flash dtbo     (images\dtbo.img)" -ForegroundColor White
+        Write-Host "5.5  Flash recovery (images\recovery.img)" -ForegroundColor White
+        Write-Host ""
+        Write-Host "0    Back" -ForegroundColor DarkGray
+        Write-Host ""
+        $c = Read-Host "Select"
+        switch ($c) {
+            "5.1" { Flash-Partition -Partition "boot"     -ImageFile "boot.img"; Pause-Enter }
+            "5.2" { Flash-Partition -Partition "super"    -ImageFile "super.img"; Pause-Enter }
+            "5.3" { Flash-Partition -Partition "vbmeta"   -ImageFile "vbmeta.img"; Pause-Enter }
+            "5.4" { Flash-Partition -Partition "dtbo"     -ImageFile "dtbo.img"; Pause-Enter }
+            "5.5" { Flash-Partition -Partition "recovery" -ImageFile "recovery.img"; Pause-Enter }
+            "0"   { return }
+            default { Write-Host "Invalid choice." -ForegroundColor Red; Start-Sleep -Milliseconds 700 }
+        }
+    }
+}
+
+function Action-RebootRecovery {
+    Draw-TopBar
+    if (-not (Require-FastbootConnected)) { return }
+    Write-Host "fastboot reboot recovery" -ForegroundColor Cyan
+    Invoke-FB -Args @("reboot","recovery") | Out-Null
+    Pause-Enter
+}
+
+function Action-RebootSystem {
+    Draw-TopBar
+    if (-not (Require-FastbootConnected)) { return }
+    Write-Host "fastboot reboot" -ForegroundColor Cyan
+    Invoke-FB -Args @("reboot") | Out-Null
+    Pause-Enter
+}
+
+# ====== MAIN LOOP ======
+Test-FastbootExe
+Ensure-ImagesDir
+Write-Log "===== Tool Started ====="
+
+while ($true) {
+    Draw-TopBar
+    Write-Host "1  Check device (fastboot devices)" -ForegroundColor White
+    Write-Host "2  fastboot getvar all" -ForegroundColor White
+    Write-Host "3  Unlock bootloader" -ForegroundColor Yellow
+    Write-Host "4  Flash ROM ALL (auto flash existing images)" -ForegroundColor White
+    Write-Host "5  Flash partition menu" -ForegroundColor White
+    Write-Host "6  Reboot recovery" -ForegroundColor White
+    Write-Host "7  Reboot system" -ForegroundColor White
+    Write-Host ""
+    Write-Host "0  Exit" -ForegroundColor DarkGray
+    Write-Host ""
+
+    $choice = Read-Host "Select"
+    switch ($choice) {
+        "1" { Action-CheckDevice }
+        "2" { Action-GetVarAll }
+        "3" { Action-UnlockBootloader }
+        "4" { Action-FlashAll }
+        "5" { Action-FlashMenu }
+        "6" { Action-RebootRecovery }
+        "7" { Action-RebootSystem }
+        "0" {
+            Write-Log "===== Tool Exit ====="
+            break
+        }
+        default {
+            Write-Host "Invalid choice." -ForegroundColor Red
+            Start-Sleep -Milliseconds 700
+        }
+    }
+}
